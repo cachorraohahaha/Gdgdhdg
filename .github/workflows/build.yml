@@ -1,1 +1,211 @@
 
+name: Compilar APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Criar o código do app
+        run: |
+          mkdir -p .
+          cat > settings.gradle.kts <<'FIM'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "MeuLauncher"
+          include(":app")
+          FIM
+          cat > build.gradle.kts <<'FIM'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }
+          FIM
+          mkdir -p app
+          cat > app/build.gradle.kts <<'FIM'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.exemplo.launcher"
+              compileSdk = 35
+              defaultConfig {
+                  applicationId = "com.exemplo.launcher"
+                  minSdk = 26
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          FIM
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'FIM'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+              <application android:label="Meu Launcher">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:theme="@android:style/Theme.DeviceDefault.Wallpaper.NoTitleBar">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.HOME" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          FIM
+          mkdir -p app/src/main/java/com/exemplo/launcher
+          cat > app/src/main/java/com/exemplo/launcher/MainActivity.kt <<'FIM'
+          package com.exemplo.launcher
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.content.pm.ResolveInfo
+          import android.graphics.Color
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.text.Editable
+          import android.text.TextUtils
+          import android.text.TextWatcher
+          import android.view.Gravity
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.*
+
+          class MainActivity : Activity() {
+              private var todos = listOf<ResolveInfo>()
+              private var visiveis = listOf<ResolveInfo>()
+              private lateinit var busca: EditText
+              private val adapter = Apps()
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val raiz = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      fitsSystemWindows = true
+                      setBackgroundColor(0x66000000)
+                  }
+                  val relogio = TextClock(this).apply {
+                      format24Hour = "HH:mm"
+                      format12Hour = "h:mm a"
+                      textSize = 56f
+                      gravity = Gravity.CENTER
+                      setTextColor(Color.WHITE)
+                      setPadding(0, dp(32), 0, dp(16))
+                  }
+                  busca = EditText(this).apply {
+                      hint = "Buscar aplicativo"
+                      isSingleLine = true
+                      setTextColor(Color.WHITE)
+                      setHintTextColor(Color.LTGRAY)
+                      addTextChangedListener(object : TextWatcher {
+                          override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                          override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                          override fun afterTextChanged(s: Editable?) = filtrar()
+                      })
+                  }
+                  val grade = GridView(this).apply {
+                      numColumns = 4
+                      verticalSpacing = dp(20)
+                      adapter = this@MainActivity.adapter
+                      setOnItemClickListener { _, _, i, _ -> abrir(visiveis[i]) }
+                      setOnItemLongClickListener { _, _, i, _ ->
+                          val pacote = visiveis[i].activityInfo.packageName
+                          startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                              Uri.parse("package:$pacote")))
+                          true
+                      }
+                  }
+                  raiz.addView(relogio)
+                  raiz.addView(busca)
+                  raiz.addView(grade, LinearLayout.LayoutParams(-1, 0, 1f))
+                  setContentView(raiz)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                  todos = packageManager.queryIntentActivities(intent, 0)
+                      .filter { it.activityInfo.packageName != packageName }
+                      .sortedBy { it.loadLabel(packageManager).toString().lowercase() }
+                  filtrar()
+              }
+
+              override fun onNewIntent(intent: Intent) {
+                  super.onNewIntent(intent)
+                  busca.text.clear()
+              }
+
+              @Deprecated("Na tela inicial, voltar apenas limpa a busca")
+              override fun onBackPressed() = busca.text.clear()
+
+              private fun filtrar() {
+                  val q = busca.text.toString().trim()
+                  visiveis = todos.filter { it.loadLabel(packageManager).toString().contains(q, true) }
+                  adapter.notifyDataSetChanged()
+              }
+
+              private fun abrir(app: ResolveInfo) {
+                  val info = app.activityInfo
+                  startActivity(Intent(Intent.ACTION_MAIN)
+                      .addCategory(Intent.CATEGORY_LAUNCHER)
+                      .setClassName(info.packageName, info.name)
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                  busca.text.clear()
+              }
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private inner class Apps : BaseAdapter() {
+                  override fun getCount() = visiveis.size
+                  override fun getItem(i: Int) = visiveis[i]
+                  override fun getItemId(i: Int) = i.toLong()
+                  override fun getView(i: Int, antiga: View?, pai: ViewGroup): View {
+                      val item = antiga as? TextView ?: TextView(this@MainActivity).apply {
+                          gravity = Gravity.CENTER
+                          textSize = 12f
+                          maxLines = 1
+                          ellipsize = TextUtils.TruncateAt.END
+                          setTextColor(Color.WHITE)
+                          compoundDrawablePadding = dp(6)
+                      }
+                      val app = visiveis[i]
+                      val icone = app.loadIcon(packageManager)
+                      icone.setBounds(0, 0, dp(52), dp(52))
+                      item.setCompoundDrawables(null, icone, null, null)
+                      item.text = app.loadLabel(packageManager)
+                      return item
+                  }
+              }
+          }
+          FIM
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MeuLauncher-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
